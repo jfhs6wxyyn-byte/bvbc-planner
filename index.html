@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b1426"><meta name="apple-mobile-web-app-title" content="BVBC Planner"><title>BVBC Service Planner</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#0c0d10;color:#e4e6ea;font:17px/1.4 system-ui,-apple-system,Roboto,sans-serif;padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+button,input,select{font:inherit;color:inherit}button{border:0;cursor:pointer;background:#272b33;border-radius:12px;min-height:48px;padding:10px 16px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #d4a96a;outline-offset:2px}
+input,select{width:100%;min-height:48px;padding:10px 12px;border-radius:12px;border:1px solid #4a505c;background:#121418}
+header{position:sticky;top:0;z-index:2;background:#0b1426;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;display:flex;gap:12px;align-items:center;border-bottom:1px solid #1b2c4f}
+h1{font-size:20px;margin:0;flex:1;min-width:0}h2{font-size:14px;color:#d4a96a;margin:24px 0 8px}
+main{padding:12px 16px;max-width:640px;margin:auto}ul{list-style:none;margin:0;padding:0}
+.main{background:#d4a96a;color:#16120b;font-weight:650;width:100%}.quiet{background:none;color:#c4c8cf}
+.card{display:block;width:100%;text-align:left;background:#1d2026;border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.card b,.t{display:block;overflow-wrap:anywhere}.s{color:#a9afb9;font-size:15px;overflow-wrap:anywhere}.need{color:#f0c27b}
+.item{display:flex;align-items:stretch;gap:6px;background:#1d2026;border-radius:14px;margin-bottom:8px;padding:4px}
+.item .go{flex:1;min-width:0;text-align:left;background:none;padding:8px 10px}.item .mv{width:46px;padding:0;font-size:20px}
+.bar{position:fixed;inset:auto 0 0;background:#0b1426;border-top:1px solid #1b2c4f;padding:12px 16px calc(12px + env(safe-area-inset-bottom))}.bar>div{max-width:608px;margin:auto}
+.note{background:#13203b;border-radius:12px;padding:12px 14px;margin:0 0 12px}.bad{background:#4a1c1f}
+label{display:block;margin:14px 0}label span{display:block;margin-bottom:6px;color:#c4c8cf}.row{display:flex;gap:10px}.row>*{flex:1}button:disabled{opacity:.4}
+</style></head><body><div id="app"></div>
+<script>
+'use strict';
+// The Dropbox app's public key (not a secret).
+const APP_KEY = '';
+const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname); // practice against scripts/phone-practice.mjs
+const API = LOCAL ? '/practice/api' : 'https://api.dropboxapi.com', FILES = LOCAL ? '/practice/files' : 'https://content.dropboxapi.com';
+const FOLDER = '/BVBC Present Sync/BVBC Present Library';
+const HERE = location.origin + location.pathname;
+const $ = s => document.querySelector(s), app = $('#app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const get = (k, d) => { try { return JSON.parse(localStorage.getItem('bvbc-' + k)) ?? d } catch { return d } };
+const put = (k, v) => v === null ? localStorage.removeItem('bvbc-' + k) : localStorage.setItem('bvbc-' + k, JSON.stringify(v));
+const uid = () => crypto.randomUUID ? crypto.randomUUID() : 'p-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+class SignIn extends Error {}
+
+// ---------- Dropbox ----------
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function signIn() {
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48))), state = b64(crypto.getRandomValues(new Uint8Array(16)));
+  put('auth', { verifier, state });
+  const challenge = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  location.href = 'https://www.dropbox.com/oauth2/authorize?' + new URLSearchParams({ client_id: APP_KEY, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', token_access_type: 'offline', redirect_uri: HERE, state, scope: 'files.metadata.read files.content.read files.content.write' });
+}
+async function token(params) {
+  const r = await fetch(API + '/oauth2/token', { method: 'POST', body: new URLSearchParams({ client_id: APP_KEY, ...params }) });
+  if (r.status === 400 || r.status === 401) { put('token', null); throw new SignIn('Please sign in to Dropbox again.') }
+  if (!r.ok) throw Error('Dropbox did not answer. Try again in a minute.');
+  const t = await r.json(), had = get('token', {});
+  put('token', { access: t.access_token, until: Date.now() + (t.expires_in - 120) * 1000, refresh: t.refresh_token || had.refresh });
+}
+async function finishSignIn() {
+  const q = new URLSearchParams(location.search); if (!q.has('code') && !q.has('error')) return;
+  history.replaceState(null, '', HERE);
+  const a = get('auth', {}); put('auth', null);
+  if (q.has('error')) throw new SignIn('Dropbox sign-in was cancelled.');
+  if (!a.state || a.state !== q.get('state')) throw new SignIn('That sign-in did not match. Please try again.');
+  await token({ grant_type: 'authorization_code', code: q.get('code'), code_verifier: a.verifier, redirect_uri: HERE });
+}
+async function access() {
+  if (LOCAL) return 'practice';
+  let t = get('token', null); if (!t) throw new SignIn('');
+  if (Date.now() > t.until) { await token({ grant_type: 'refresh_token', refresh_token: t.refresh }); t = get('token') }
+  return t.access;
+}
+async function call(url, headers, body) {
+  let r; const auth = { Authorization: 'Bearer ' + await access() };
+  try { r = await fetch(url, { method: 'POST', headers: { ...auth, ...headers }, body }) } catch { throw Error('No internet connection. Your changes are still on this phone.') }
+  if (r.status === 401) { put('token', null); throw new SignIn('Please sign in to Dropbox again.') }
+  if (r.ok) return r;
+  const text = await r.text(), e = Error(r.status === 429 ? 'Dropbox is busy. Try again in a minute.' : 'Dropbox could not do that. Try again in a minute.');
+  e.missing = r.status === 409 && text.includes('not_found'); throw e;
+}
+const arg = o => JSON.stringify(o).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+const rpc = async (path, o) => (await call(API + '/2' + path, { 'Content-Type': 'application/json' }, JSON.stringify(o))).json();
+const read = async path => (await call(FILES + '/2/files/download', { 'Dropbox-API-Arg': arg({ path }) })).json();
+const write = (path, text) => call(FILES + '/2/files/upload', { 'Dropbox-API-Arg': arg({ path, mode: 'add', autorename: false, mute: true }), 'Content-Type': 'application/octet-stream' }, text);
+
+// ---------- what the church has, plus what is still on its way ----------
+let lib, songs, plans;
+async function load() {
+  try { lib = await read(FOLDER + '/phone-library.json') } catch (e) {
+    if (e.missing) throw Error('The church library is not in this Dropbox yet. Sign in with the Dropbox that has “BVBC Present Sync”, and open BVBC Present once on the computer.');
+    throw e;
+  }
+  if (lib.format !== 'bvbc-phone-library') throw Error('This page needs a newer copy. Reload it.');
+  songs = new Map(lib.songs.map(s => [s.id, s])); plans = new Map(lib.plans.map(p => [p.id, p]));
+  let names = [], page;
+  try {
+    page = await rpc('/files/list_folder', { path: FOLDER + '/changes' });
+    for (;;) { names.push(...page.entries); if (!page.has_more) break; page = await rpc('/files/list_folder/continue', { cursor: page.cursor }) }
+  } catch (e) { if (!e.missing) throw e }
+  names = names.filter(f => f['.tag'] === 'file' && f.name.endsWith('.json')).map(f => f.name).sort();
+  const notes = await Promise.all(names.map(n => read(FOLDER + '/changes/' + n).catch(e => { if (e.missing) return null; throw e })));
+  const waiting = new Set();
+  for (const n of notes) for (const c of n?.changes ?? []) {
+    if (c.table === 'plans') { c.row ? plans.set(c.id, c.row) : plans.delete(c.id); waiting.add(c.id) }
+    if (c.table === 'songs') c.row ? songs.set(c.id, { id: c.id, title: c.row.title, number: c.row.number || '', first: '' }) : songs.delete(c.id);
+  }
+  // Just put in by the church computer, but its list has not caught up yet.
+  const sent = get('sent', {});
+  for (const [id, row] of Object.entries(sent)) {
+    const p = plans.get(id);
+    if (p ? p.updated_at >= row.updated_at : lib.publishedAt > row.updated_at) { if (!waiting.has(id)) delete sent[id] }
+    else { plans.set(id, row); waiting.add(id) }
+  }
+  put('sent', sent); load.waiting = waiting;
+}
+const itemsOf = p => { try { return typeof p.items === 'string' ? JSON.parse(p.items) : p.items } catch { return [] } };
+const day = d => d ? new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }) : 'No date';
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => ymd(new Date()), sunday = () => { const d = new Date(); d.setDate(d.getDate() + (7 - d.getDay()) % 7); return ymd(d) };
+const norm = s => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+// ---------- screens ----------
+let draft = get('draft', null); // {row, items, base, changed}
+const keep = () => { draft.changed = true; put('draft', draft) };
+const page = (title, back, body, bar = '') => { app.innerHTML = `<header>${back ? '<button data-a="back" aria-label="Back">‹ Back</button>' : ''}<h1>${esc(title)}</h1></header><main>${body}</main>${bar && `<div class="bar"><div>${bar}</div></div>`}`; scrollTo(0, page.keep || 0); page.keep = 0 };
+let back = null, acts = {};
+app.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; if (b.dataset.a === 'back') return back(); acts[b.dataset.a]?.(b.dataset.v, b) });
+
+function welcome(msg) {
+  acts = { in: () => signIn().catch(fail) };
+  page('BVBC Service Planner', false, `${msg ? `<p class="note bad">${esc(msg)}</p>` : ''}<p>Plan a church service from your phone, even when the church computer is off.</p>${APP_KEY ? '<button class="main" data-a="in">Sign in with Dropbox</button><p class="s">Use the Dropbox account that has the church folder. This page never sees your password.</p>' : '<p class="note">This page is not connected to Dropbox yet.</p>'}`);
+}
+function fail(e) {
+  if (e instanceof SignIn) return welcome(e.message);
+  acts = { again: start, edit }; page('BVBC Service Planner', false, `<p class="note bad">${esc(e.message)}</p><button class="main" data-a="again">Try again</button>${draft?.changed && songs ? '<p><button data-a="edit">Back to my unsent service</button></p>' : ''}`);
+}
+async function start() {
+  page('BVBC Service Planner', false, '<p class="s">Loading the church’s services…</p>');
+  try { await finishSignIn(); await load(); home() } catch (e) { fail(e) }
+}
+function home(msg) {
+  const list = [...plans.values()].filter(p => !p.is_template && p.service_date), order = p => ['sunday-school', 'sunday-morning', 'sunday-evening'].indexOf(p.kind);
+  const next = list.filter(p => p.service_date >= today()).sort((a, b) => a.service_date.localeCompare(b.service_date) || order(a) - order(b)), old = list.filter(p => p.service_date < today()).sort((a, b) => b.service_date.localeCompare(a.service_date));
+  const card = p => { const it = itemsOf(p), need = it.filter(i => i.type === 'song' && !songs.has(i.refId)).length; return `<li><button class="card" data-a="open" data-v="${esc(p.id)}"><b>${esc(p.name)}</b><span class="s">${esc(day(p.service_date))}</span>${need ? `<span class="s need"><br>${need} song${need > 1 ? 's' : ''} to choose</span>` : ''}${load.waiting.has(p.id) ? '<span class="s"><br>Waiting for the church computer</span>' : ''}</button></li>` };
+  acts = { open: id => { const p = plans.get(id); draft = { row: p, items: itemsOf(p), base: p.updated_at, changed: false }; put('draft', null); edit() }, fresh, resume: edit, drop: () => { if (confirm('Throw away the changes you haven’t sent?')) { draft = null; put('draft', null); home() } }, reload: start,
+    out: () => { if (!confirm('Sign out on this phone?')) return; put('token', null); put('sent', null); welcome() } };
+  page('Services', false, `${msg ? `<p class="note" role="status">${esc(msg)}</p>` : ''}${draft?.changed ? `<div class="note"><b>Not sent yet: ${esc(draft.row.name)}</b><div class="row" style="margin-top:10px"><button class="main" data-a="resume">Keep going</button><button data-a="drop">Throw away</button></div></div>` : ''}
+    <h2>Coming up</h2><ul>${next.map(card).join('') || '<li class="s">Nothing planned yet.</li>'}</ul>${old.length ? `<h2>Recent</h2><ul>${old.map(card).join('')}</ul>` : ''}
+    <p class="s">Church list from ${esc(new Date(lib.publishedAt).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}.</p><div class="row"><button class="quiet" data-a="reload">Refresh</button>${LOCAL ? '' : '<button class="quiet" data-a="out">Sign out</button>'}</div>`, draft?.changed ? '' : '<button class="main" data-a="fresh">New service</button>');
+}
+function fresh() {
+  const tpl = [...plans.values()].filter(p => p.is_template), rank = p => ['sunday-morning', 'sunday-evening', 'wednesday'].indexOf(p.kind) + 1 || 9;
+  tpl.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)); back = () => home();
+  acts = { make: () => {
+    const t = plans.get($('#tpl').value), date = $('#date').value; if (!t || !date) return alert('Choose a date.');
+    const same = [...plans.values()].find(p => !p.is_template && p.service_date === date && p.kind === t.kind);
+    if (same && !confirm(`There is already a service for that day: ${same.name}. Make another one?`)) return;
+    const now = new Date().toISOString(), nice = new Date(date + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    draft = { base: null, items: itemsOf(t).map(i => ({ ...i, id: uid() })), row: { ...t, id: uid(), is_template: 0, service_date: date, name: `${t.name} — ${nice}`, notes: 'Planned on a phone.', created_at: now } }; keep(); edit();
+  } };
+  page('New service', true, `<label><span>Kind of service</span><select id="tpl">${tpl.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label><label><span>Date</span><input id="date" type="date" value="${sunday()}"></label>`, '<button class="main" data-a="make">Continue</button>');
+}
+const label = i => i.type === 'song' ? [songs.get(i.refId)?.title || 'Choose a song', i.title, !songs.has(i.refId)] : i.type === 'scripture' ? [i.reference || 'Choose the passage', i.title || 'Scripture', !i.reference] : i.type === 'custom' && i.slides?.[0]?.title && i.slides[0].title !== i.title ? [i.slides[0].title, i.title, false] : [i.title || 'Untitled', '', false];
+function edit() {
+  const it = draft.items, move = (k, d) => { const n = k + d; if (n < 0 || n >= it.length) return; [it[k], it[n]] = [it[n], it[k]]; keep(); page.keep = scrollY; edit(); document.querySelector(`[data-a="${d < 0 ? 'up' : 'down'}"][data-v="${n}"]`)?.focus({ preventScroll: true }) };
+  back = () => home();
+  acts = { up: k => move(+k, -1), down: k => move(+k, 1), item: k => open(+k), send, song: () => pick(null), verse: () => { it.push({ id: uid(), type: 'scripture', title: 'Scripture Reading', reference: '', verses: [] }); keep(); open(it.length - 1) } };
+  page(draft.row.name, true, `<p class="s">${esc(day(draft.row.service_date))}. Tap a line to change it.</p><ul>${it.map((i, k) => { const [t, s, need] = label(i); return `<li class="item"><button class="go" data-a="item" data-v="${k}"><span class="t ${need ? 'need' : ''}">${esc(t)}</span>${s ? `<span class="s">${esc(s)}</span>` : ''}</button><button class="mv" data-a="up" data-v="${k}" aria-label="Move ${esc(t)} up" ${k ? '' : 'disabled'}>↑</button><button class="mv" data-a="down" data-v="${k}" aria-label="Move ${esc(t)} down" ${k < it.length - 1 ? '' : 'disabled'}>↓</button></li>` }).join('')}</ul><div class="row"><button data-a="song">Add a song</button><button data-a="verse">Add Scripture</button></div>`,
+    `<button class="main" data-a="send" ${draft.changed ? '' : 'disabled'}>${draft.changed ? 'Send to church' : 'No changes to send'}</button>`);
+}
+function open(k) {
+  const i = draft.items[k], gone = () => { if (!confirm(`Remove “${label(i)[0]}” from this service?`)) return; draft.items.splice(k, 1); keep(); edit() };
+  if (i.type === 'song') return pick(k);
+  back = () => edit(); acts = { gone };
+  const rm = '<p><button class="quiet" data-a="gone">Remove from service</button></p>', s = i.slides?.[0];
+  if (i.type === 'scripture') {
+    acts.ok = () => { const v = $('#ref').value.trim(); if (v && !/^[1-3]?\s*[a-z][a-z .]*\s*\d/i.test(v)) return alert('Type a book and chapter, like John 3:16-18.'); if (v !== i.reference) { i.reference = v; i.verses = []; keep() } edit() };
+    page('Scripture', true, `<label><span>Passage</span><input id="ref" value="${esc(i.reference)}" placeholder="John 3:16-18" autocapitalize="words" autocorrect="off"></label><p class="s">The church computer puts in the King James verses.</p>${rm}`, '<button class="main" data-a="ok">Done</button>');
+  } else if (i.type === 'custom' && i.slides?.length === 1 && (s.kind === 'title' || s.kind === 'designed')) {
+    acts.ok = () => { const a = $('#a').value, b = $('#b').value; if (a !== (s.title || '') || b !== (s.text || '')) { s.title = a; s.text = b; keep() } edit() };
+    page(i.title, true, `<label><span>Large words on the slide</span><input id="a" value="${esc(s.title)}"></label><label><span>Smaller words</span><input id="b" value="${esc(s.text)}"></label>${rm}`, '<button class="main" data-a="ok">Done</button>');
+  } else page(i.title || 'Item', true, `<p class="s">Change this one on the computer. You can move or remove it here.</p>${rm}`);
+}
+function pick(k) {
+  const all = [...songs.values()].map(s => ({ ...s, n: norm(s.title), f: norm(s.first) })).sort((a, b) => a.n.localeCompare(b.n)), cur = k === null ? null : draft.items[k];
+  back = () => edit();
+  acts = { gone: () => { draft.items.splice(k, 1); keep(); edit() }, use: id => {
+    if (!cur) draft.items.push({ id: uid(), type: 'song', title: 'Song', refId: id });
+    else if (cur.refId !== id) { cur.refId = id; delete cur.arrangement; if (/^Not in library: /.test(cur.title)) cur.title = 'Song' } else return edit();
+    keep(); edit();
+  } };
+  const show = () => { const q = norm($('#q').value), n = $('#q').value.trim(), hit = all.filter(s => !q || s.n.includes(q) || s.f.includes(q) || s.number === n); if (q) hit.sort((a, b) => b.n.startsWith(q) - a.n.startsWith(q)); $('#hits').innerHTML = hit.map(s => `<li><button class="card" data-a="use" data-v="${esc(s.id)}"><b>${esc(s.title)}</b><span class="s">${esc([s.number && '#' + s.number, s.first].filter(Boolean).join(' · '))}</span></button></li>`).join('') || '<li class="s">No song found. New songs are added on the computer.</li>' };
+  page(cur ? 'Change song' : 'Add a song', true, `${cur ? `<p class="s">${esc(cur.title)}${songs.has(cur.refId) ? ' now: ' + esc(songs.get(cur.refId).title) : ''}</p>` : ''}<label><span>Find a song by title, first words or number</span><input id="q" type="search" autocorrect="off"></label><ul id="hits"></ul>${cur ? '<p><button class="quiet" data-a="gone">Remove from service</button></p>' : ''}`);
+  $('#q').oninput = show; show();
+}
+let sending = false;
+async function send() {
+  if (sending) return; sending = true; const b = $('[data-a=send]'); b.disabled = true; b.textContent = 'Sending…';
+  try {
+    await load();
+    const id = draft.row.id, now = plans.get(id);
+    if (draft.base !== null && (!now || now.updated_at !== draft.base) && now?.updated_at !== draft.row.updated_at) {
+      if (!confirm(now ? 'Someone else changed this service after you opened it. Replace their version with yours?' : 'This service was deleted at church after you opened it. Send yours anyway?')) { edit(); return }
+    }
+    const at = new Date(), base = now?.updated_at ?? null, row = { ...draft.row, items: JSON.stringify(draft.items), updated_at: at.toISOString() };
+    const note = { format: 'bvbc-present-changes', version: 1, computer: 'Phone', createdAt: at.toISOString(), changes: [{ table: 'plans', id, row, base }], files: [], unlink: [] };
+    await write(`${FOLDER}/changes/${at.toISOString().replace(/[:.]/g, '-')}-0001-Phone-${uid().slice(-6)}.json`, JSON.stringify(note, null, 1));
+    const sent = get('sent', {}); sent[id] = row; put('sent', sent); plans.set(id, row); load.waiting.add(id);
+    draft = null; put('draft', null); home('Sent. The church computer adds it when BVBC Present is open.');
+  } catch (e) { fail(e) } finally { sending = false }
+}
+start();
+</script></body></html>
