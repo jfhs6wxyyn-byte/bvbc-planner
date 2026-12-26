@@ -25,7 +25,7 @@ label{display:block;margin:14px 0}label span{display:block;margin-bottom:6px;col
 <script>
 'use strict';
 // The Dropbox app's public key (not a secret).
-const APP_KEY = '';
+const APP_KEY = 'u7d6f7e3rgsprxm';
 const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname); // practice against scripts/phone-practice.mjs
 const API = LOCAL ? '/practice/api' : 'https://api.dropboxapi.com', FILES = LOCAL ? '/practice/files' : 'https://content.dropboxapi.com';
 const FOLDER = '/BVBC Present Sync/BVBC Present Library';
@@ -83,7 +83,7 @@ const write = (path, text) => call(FILES + '/2/files/upload', { 'Dropbox-API-Arg
 let lib, songs, plans;
 async function load() {
   try { lib = await read(FOLDER + '/phone-library.json') } catch (e) {
-    if (e.missing) throw Error('The church library is not in this Dropbox yet. Sign in with the Dropbox that has “BVBC Present Sync”, and open BVBC Present once on the computer.');
+    if (e.missing) throw Error('The church library is not in this Dropbox yet. Sign in with the Dropbox that has “BVBC Present Sync”, and open the newest BVBC Present once on the church computer.');
     throw e;
   }
   if (lib.format !== 'bvbc-phone-library') throw Error('This page needs a newer copy. Reload it.');
